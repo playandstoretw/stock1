@@ -1,0 +1,606 @@
+<!DOCTYPE html>
+<html lang="zh-TW">
+<head>
+    <meta charset="UTF-8">
+    <meta name="viewport" content="width=device-width, initial-scale=1.0">
+    <title>庫存管理系統 | Stock Management</title>
+    <script src="https://cdn.tailwindcss.com"></script>
+    <!-- 引入 Font Awesome 圖示 -->
+    <link rel="stylesheet" href="https://cdnjs.cloudflare.com/ajax/libs/font-awesome/6.4.0/css/all.min.css">
+    
+    <!-- Firebase SDKs -->
+    <script src="https://www.gstatic.com/firebasejs/11.6.1/firebase-app-compat.js"></script>
+    <script src="https://www.gstatic.com/firebasejs/11.6.1/firebase-auth-compat.js"></script>
+    <script src="https://www.gstatic.com/firebasejs/11.6.1/firebase-firestore-compat.js"></script>
+
+    <style>
+        body { font-family: 'Noto Sans TC', sans-serif; background-color: #f3f4f6; }
+        .fade-in { animation: fadeIn 0.3s ease-in-out; }
+        @keyframes fadeIn { from { opacity: 0; } to { opacity: 1; } }
+        /* 隱藏滾動條但保留功能 */
+        .no-scrollbar::-webkit-scrollbar { display: none; }
+        .no-scrollbar { -ms-overflow-style: none; scrollbar-width: none; }
+    </style>
+</head>
+<body class="text-gray-800 h-screen flex flex-col overflow-hidden">
+
+    <!-- 1. 設定檢查畫面 (如果未設定 Firebase) -->
+    <div id="setup-screen" class="hidden fixed inset-0 z-50 bg-gray-900 bg-opacity-95 flex items-center justify-center p-4">
+        <div class="bg-white rounded-lg shadow-xl max-w-lg w-full p-8">
+            <h2 class="text-2xl font-bold text-gray-800 mb-4"><i class="fas fa-cog text-blue-500 mr-2"></i>系統設定</h2>
+            <p class="text-gray-600 mb-4">偵測到尚未設定資料庫連線。請將 Firebase Config 貼上以啟動系統。</p>
+            <textarea id="config-input" class="w-full h-48 p-3 border rounded-md font-mono text-sm bg-gray-50 mb-4 focus:ring-2 focus:ring-blue-500 outline-none" placeholder='const firebaseConfig = { ... };'></textarea>
+            <button onclick="saveConfig()" class="w-full bg-blue-600 hover:bg-blue-700 text-white font-bold py-3 rounded-lg transition">
+                儲存並啟動
+            </button>
+            <p class="text-xs text-gray-400 mt-4 text-center">設定將儲存在您的瀏覽器中。</p>
+        </div>
+    </div>
+
+    <!-- 2. 主應用程式 -->
+    <div id="app" class="flex-1 flex flex-col h-full max-w-7xl mx-auto w-full bg-white shadow-2xl sm:rounded-xl sm:my-4 overflow-hidden relative">
+        
+        <!-- 頂部導航 -->
+        <header class="bg-indigo-600 text-white p-4 flex justify-between items-center shadow-md shrink-0">
+            <div class="flex items-center gap-3">
+                <div class="bg-white/20 p-2 rounded-lg">
+                    <i class="fas fa-boxes text-xl"></i>
+                </div>
+                <div>
+                    <h1 class="text-lg font-bold leading-tight">庫存管理系統</h1>
+                    <p class="text-xs text-indigo-200">即時庫存追蹤</p>
+                </div>
+            </div>
+            <div class="flex gap-2">
+                <button onclick="showPage('dashboard')" class="p-2 hover:bg-indigo-500 rounded-full transition" title="儀表板">
+                    <i class="fas fa-chart-pie"></i>
+                </button>
+                <button onclick="showPage('inventory')" class="p-2 hover:bg-indigo-500 rounded-full transition" title="庫存列表">
+                    <i class="fas fa-list"></i>
+                </button>
+                <button onclick="clearConfig()" class="p-2 hover:bg-red-500 rounded-full transition ml-2" title="重置設定">
+                    <i class="fas fa-sign-out-alt"></i>
+                </button>
+            </div>
+        </header>
+
+        <!-- 內容區域 -->
+        <main class="flex-1 overflow-hidden relative bg-gray-50">
+            
+            <!-- 頁面：儀表板 (Dashboard) -->
+            <div id="page-dashboard" class="page-content h-full overflow-y-auto p-4 sm:p-6 space-y-6">
+                <!-- 統計卡片 -->
+                <div class="grid grid-cols-2 md:grid-cols-4 gap-4">
+                    <div class="bg-white p-4 rounded-xl shadow-sm border border-gray-100">
+                        <div class="text-gray-400 text-xs font-bold uppercase mb-1">總品項數</div>
+                        <div class="text-2xl font-bold text-gray-800" id="stat-total-items">-</div>
+                    </div>
+                    <div class="bg-white p-4 rounded-xl shadow-sm border border-gray-100">
+                        <div class="text-gray-400 text-xs font-bold uppercase mb-1">庫存總量</div>
+                        <div class="text-2xl font-bold text-indigo-600" id="stat-total-stock">-</div>
+                    </div>
+                    <div class="bg-white p-4 rounded-xl shadow-sm border border-gray-100">
+                        <div class="text-gray-400 text-xs font-bold uppercase mb-1">低庫存警示</div>
+                        <div class="text-2xl font-bold text-red-500" id="stat-low-stock">-</div>
+                    </div>
+                    <div class="bg-white p-4 rounded-xl shadow-sm border border-gray-100">
+                        <div class="text-gray-400 text-xs font-bold uppercase mb-1">今日異動</div>
+                        <div class="text-2xl font-bold text-green-600" id="stat-today-tx">-</div>
+                    </div>
+                </div>
+
+                <!-- 快速操作 -->
+                <div class="flex gap-3 overflow-x-auto no-scrollbar pb-2">
+                    <button onclick="openModal('add-item-modal')" class="flex-shrink-0 bg-indigo-600 text-white px-5 py-3 rounded-lg shadow hover:bg-indigo-700 transition flex items-center gap-2">
+                        <i class="fas fa-plus"></i> 新增商品
+                    </button>
+                    <button onclick="showPage('inventory')" class="flex-shrink-0 bg-white text-gray-700 border border-gray-300 px-5 py-3 rounded-lg shadow-sm hover:bg-gray-50 transition flex items-center gap-2">
+                        <i class="fas fa-search"></i> 查詢庫存
+                    </button>
+                </div>
+
+                <!-- 近期異動紀錄 -->
+                <div class="bg-white rounded-xl shadow-sm border border-gray-100 overflow-hidden">
+                    <div class="p-4 border-b border-gray-100 flex justify-between items-center bg-gray-50">
+                        <h3 class="font-bold text-gray-700">近期異動紀錄</h3>
+                        <span class="text-xs text-gray-400">最新 10 筆</span>
+                    </div>
+                    <div id="recent-transactions" class="divide-y divide-gray-100">
+                        <!-- JS 動態插入 -->
+                        <div class="p-6 text-center text-gray-400 text-sm">載入中...</div>
+                    </div>
+                </div>
+            </div>
+
+            <!-- 頁面：庫存列表 (Inventory) -->
+            <div id="page-inventory" class="page-content h-full flex flex-col hidden">
+                <!-- 搜尋與過濾 -->
+                <div class="p-4 bg-white border-b border-gray-200 flex flex-col sm:flex-row gap-3 shrink-0">
+                    <div class="relative flex-1">
+                        <i class="fas fa-search absolute left-3 top-3 text-gray-400"></i>
+                        <input type="text" id="search-input" onkeyup="filterInventory()" placeholder="搜尋商品名稱、編號..." class="w-full pl-10 pr-4 py-2 bg-gray-100 border-transparent focus:bg-white focus:ring-2 focus:ring-indigo-500 rounded-lg outline-none transition">
+                    </div>
+                    <select id="filter-category" onchange="filterInventory()" class="p-2 bg-gray-100 rounded-lg outline-none border-transparent focus:bg-white focus:ring-2 focus:ring-indigo-500">
+                        <option value="all">所有類別</option>
+                        <!-- JS 動態插入類別 -->
+                    </select>
+                </div>
+
+                <!-- 列表區域 -->
+                <div class="flex-1 overflow-y-auto p-4 space-y-3" id="inventory-list">
+                    <!-- JS 動態插入商品卡片 -->
+                    <div class="text-center py-10 text-gray-400">載入中...</div>
+                </div>
+            </div>
+
+        </main>
+    </div>
+
+    <!-- Modal: 新增/編輯商品 -->
+    <div id="add-item-modal" class="hidden fixed inset-0 z-50 bg-black bg-opacity-50 flex items-center justify-center p-4">
+        <div class="bg-white rounded-xl shadow-2xl w-full max-w-md overflow-hidden transform transition-all scale-100">
+            <div class="bg-indigo-600 p-4 text-white flex justify-between items-center">
+                <h3 class="font-bold text-lg" id="modal-title">新增商品</h3>
+                <button onclick="closeModal('add-item-modal')" class="hover:text-gray-200"><i class="fas fa-times"></i></button>
+            </div>
+            <form id="item-form" onsubmit="handleItemSubmit(event)" class="p-6 space-y-4">
+                <input type="hidden" id="item-id">
+                <div>
+                    <label class="block text-sm font-medium text-gray-700 mb-1">商品名稱</label>
+                    <input type="text" id="item-name" required class="w-full p-2 border rounded-lg focus:ring-2 focus:ring-indigo-500 outline-none">
+                </div>
+                <div class="grid grid-cols-2 gap-4">
+                    <div>
+                        <label class="block text-sm font-medium text-gray-700 mb-1">類別</label>
+                        <input type="text" id="item-category" list="category-list" class="w-full p-2 border rounded-lg focus:ring-2 focus:ring-indigo-500 outline-none">
+                        <datalist id="category-list">
+                            <option value="電子產品">
+                            <option value="辦公用品">
+                            <option value="食品">
+                        </datalist>
+                    </div>
+                    <div>
+                        <label class="block text-sm font-medium text-gray-700 mb-1">目前庫存</label>
+                        <input type="number" id="item-stock" value="0" required class="w-full p-2 border rounded-lg focus:ring-2 focus:ring-indigo-500 outline-none">
+                    </div>
+                </div>
+                <div class="grid grid-cols-2 gap-4">
+                     <div>
+                        <label class="block text-sm font-medium text-gray-700 mb-1">最低安全庫存</label>
+                        <input type="number" id="item-min-stock" value="5" class="w-full p-2 border rounded-lg focus:ring-2 focus:ring-indigo-500 outline-none">
+                    </div>
+                    <div>
+                        <label class="block text-sm font-medium text-gray-700 mb-1">單位 (個/箱/台)</label>
+                        <input type="text" id="item-unit" value="個" class="w-full p-2 border rounded-lg focus:ring-2 focus:ring-indigo-500 outline-none">
+                    </div>
+                </div>
+                <div class="pt-4 flex gap-3">
+                    <button type="button" onclick="closeModal('add-item-modal')" class="flex-1 py-2 bg-gray-100 text-gray-700 rounded-lg hover:bg-gray-200">取消</button>
+                    <button type="submit" class="flex-1 py-2 bg-indigo-600 text-white rounded-lg hover:bg-indigo-700 shadow">儲存</button>
+                </div>
+            </form>
+        </div>
+    </div>
+
+    <!-- Modal: 調整庫存 (進貨/出貨) -->
+    <div id="stock-modal" class="hidden fixed inset-0 z-50 bg-black bg-opacity-50 flex items-center justify-center p-4">
+        <div class="bg-white rounded-xl shadow-2xl w-full max-w-sm overflow-hidden">
+            <div class="p-4 border-b flex justify-between items-center bg-gray-50">
+                <h3 class="font-bold text-lg text-gray-800">庫存調整</h3>
+                <button onclick="closeModal('stock-modal')" class="text-gray-400 hover:text-gray-600"><i class="fas fa-times"></i></button>
+            </div>
+            <div class="p-6">
+                <h4 id="stock-item-name" class="text-center text-xl font-bold text-indigo-600 mb-2">Item Name</h4>
+                <p class="text-center text-gray-500 text-sm mb-6">目前庫存: <span id="current-stock-display" class="font-mono font-bold text-gray-800">0</span></p>
+                
+                <div class="flex justify-center gap-4 mb-6">
+                    <button onclick="setStockAction('in')" id="btn-in" class="flex-1 py-2 border-2 border-green-500 text-green-600 rounded-lg font-bold hover:bg-green-50 transition active-type">
+                        <i class="fas fa-arrow-down"></i> 進貨 (入庫)
+                    </button>
+                    <button onclick="setStockAction('out')" id="btn-out" class="flex-1 py-2 border-2 border-red-500 text-red-600 rounded-lg font-bold hover:bg-red-50 transition">
+                        <i class="fas fa-arrow-up"></i> 出貨 (銷耗)
+                    </button>
+                </div>
+
+                <div class="mb-4">
+                    <label class="block text-xs font-bold text-gray-500 uppercase mb-1">數量</label>
+                    <input type="number" id="stock-change-amount" min="1" value="1" class="w-full text-center text-3xl font-bold p-2 border rounded-lg focus:ring-2 focus:ring-indigo-500 outline-none">
+                </div>
+
+                <div class="mb-6">
+                    <label class="block text-xs font-bold text-gray-500 uppercase mb-1">備註 (選填)</label>
+                    <input type="text" id="stock-note" placeholder="例如：廠商進貨、損耗..." class="w-full p-2 border rounded-lg text-sm bg-gray-50 outline-none">
+                </div>
+
+                <button onclick="submitStockChange()" class="w-full py-3 bg-indigo-600 text-white font-bold rounded-lg shadow hover:bg-indigo-700 transition">
+                    確認調整
+                </button>
+            </div>
+        </div>
+    </div>
+
+    <!-- Notification Toast -->
+    <div id="toast" class="fixed bottom-4 left-1/2 transform -translate-x-1/2 bg-gray-800 text-white px-6 py-3 rounded-full shadow-lg opacity-0 pointer-events-none transition-opacity z-50 text-sm flex items-center gap-2">
+        <i class="fas fa-check-circle text-green-400"></i> <span id="toast-msg">Operation successful</span>
+    </div>
+
+<script>
+/**
+ * 庫存管理系統邏輯
+ * * 功能：
+ * 1. Firebase 初始化與 Auth
+ * 2. 資料庫 CRUD (Products, Transactions)
+ * 3. UI 渲染 (Dashboard, List, Modals)
+ */
+
+let db, auth, user;
+let items = [];
+let transactions = [];
+let currentStockAction = 'in'; // 'in' or 'out'
+let currentEditId = null;
+
+// --- 初始化與設定 ---
+
+document.addEventListener('DOMContentLoaded', () => {
+    const savedConfig = localStorage.getItem('firebaseConfig_stock');
+    if (savedConfig) {
+        try {
+            initializeFirebase(JSON.parse(savedConfig));
+        } catch (e) {
+            console.error("Config Error", e);
+            document.getElementById('setup-screen').classList.remove('hidden');
+        }
+    } else {
+        document.getElementById('setup-screen').classList.remove('hidden');
+    }
+});
+
+function saveConfig() {
+    const input = document.getElementById('config-input').value;
+    try {
+        const cleanInput = input.replace(/const\s+firebaseConfig\s*=\s*/, '').replace(/;$/, '');
+        // 嘗試解析 JSON，如果用戶貼的是 JS 物件格式 (key 沒有引號)，需要做一點處理，但這裡假設用戶貼標準 JSON 或修正後的格式
+        // 簡單處理：用 Function return
+        const config = new Function('return ' + cleanInput)();
+        
+        if (!config.apiKey || !config.projectId) throw new Error("Invalid Config");
+        
+        localStorage.setItem('firebaseConfig_stock', JSON.stringify(config));
+        location.reload();
+    } catch (e) {
+        alert("設定格式錯誤，請確保複製完整的 { ... } 內容。");
+    }
+}
+
+function clearConfig() {
+    if(confirm('確定要登出並清除設定嗎？')) {
+        localStorage.removeItem('firebaseConfig_stock');
+        location.reload();
+    }
+}
+
+function initializeFirebase(config) {
+    if (!firebase.apps.length) {
+        firebase.initializeApp(config);
+    }
+    db = firebase.firestore();
+    auth = firebase.auth();
+
+    auth.onAuthStateChanged(u => {
+        if (u) {
+            user = u;
+            startApp();
+        } else {
+            auth.signInAnonymously().catch(console.error);
+        }
+    });
+}
+
+function startApp() {
+    document.getElementById('setup-screen').classList.add('hidden');
+    loadItems();
+    loadTransactions();
+}
+
+// --- 資料讀取 ---
+
+function loadItems() {
+    db.collection('inventory').onSnapshot(snapshot => {
+        items = snapshot.docs.map(doc => ({ id: doc.id, ...doc.data() }));
+        renderInventory();
+        updateDashboard();
+        updateFilterCategories();
+    }, error => {
+        console.error("Error loading items:", error);
+        showToast("讀取資料失敗: " + error.message, true);
+    });
+}
+
+function loadTransactions() {
+    db.collection('transactions').orderBy('timestamp', 'desc').limit(20).onSnapshot(snapshot => {
+        transactions = snapshot.docs.map(doc => ({ id: doc.id, ...doc.data() }));
+        renderTransactions();
+        updateDashboardStats(); // Update stats based on tx if needed
+    });
+}
+
+// --- 渲染 UI ---
+
+function renderInventory() {
+    const list = document.getElementById('inventory-list');
+    list.innerHTML = '';
+    
+    // Filter logic
+    const searchTerm = document.getElementById('search-input').value.toLowerCase();
+    const categoryFilter = document.getElementById('filter-category').value;
+
+    const filtered = items.filter(item => {
+        const matchName = item.name.toLowerCase().includes(searchTerm);
+        const matchCat = categoryFilter === 'all' || item.category === categoryFilter;
+        return matchName && matchCat;
+    });
+
+    if (filtered.length === 0) {
+        list.innerHTML = '<div class="text-center py-10 text-gray-400">沒有找到符合的商品</div>';
+        return;
+    }
+
+    filtered.forEach(item => {
+        const isLow = item.stock <= (item.minStock || 5);
+        const card = document.createElement('div');
+        card.className = `bg-white p-4 rounded-xl shadow-sm border ${isLow ? 'border-red-300 bg-red-50' : 'border-gray-100'} flex flex-col sm:flex-row items-start sm:items-center justify-between gap-4 transition hover:shadow-md`;
+        
+        card.innerHTML = `
+            <div class="flex items-center gap-4 flex-1 w-full">
+                <div class="w-12 h-12 rounded-full ${isLow ? 'bg-red-100 text-red-500' : 'bg-indigo-100 text-indigo-500'} flex items-center justify-center text-xl font-bold shrink-0">
+                    ${item.name.charAt(0)}
+                </div>
+                <div class="flex-1 min-w-0">
+                    <h3 class="font-bold text-gray-800 truncate">${item.name}</h3>
+                    <div class="text-xs text-gray-500 flex gap-2">
+                        <span class="bg-gray-100 px-2 py-0.5 rounded text-gray-600">${item.category || '未分類'}</span>
+                        ${isLow ? '<span class="text-red-600 font-bold"><i class="fas fa-exclamation-triangle"></i> 庫存不足</span>' : ''}
+                    </div>
+                </div>
+            </div>
+            
+            <div class="flex items-center gap-6 w-full sm:w-auto justify-between sm:justify-end">
+                <div class="text-right">
+                    <div class="text-2xl font-bold font-mono ${isLow ? 'text-red-600' : 'text-gray-800'}">${item.stock}</div>
+                    <div class="text-xs text-gray-400">${item.unit || '個'}</div>
+                </div>
+                <div class="flex gap-2">
+                    <button onclick="openStockModal('${item.id}')" class="w-10 h-10 rounded-full bg-blue-50 text-blue-600 hover:bg-blue-100 flex items-center justify-center transition" title="調整庫存">
+                        <i class="fas fa-exchange-alt"></i>
+                    </button>
+                    <button onclick="editItem('${item.id}')" class="w-10 h-10 rounded-full bg-gray-50 text-gray-600 hover:bg-gray-100 flex items-center justify-center transition" title="編輯">
+                        <i class="fas fa-pen"></i>
+                    </button>
+                </div>
+            </div>
+        `;
+        list.appendChild(card);
+    });
+}
+
+function renderTransactions() {
+    const container = document.getElementById('recent-transactions');
+    container.innerHTML = '';
+    
+    if (transactions.length === 0) {
+        container.innerHTML = '<div class="p-6 text-center text-gray-400 text-sm">尚無異動紀錄</div>';
+        return;
+    }
+
+    transactions.forEach(tx => {
+        const date = tx.timestamp ? new Date(tx.timestamp.seconds * 1000).toLocaleString('zh-TW', { month: 'numeric', day: 'numeric', hour: '2-digit', minute:'2-digit' }) : '剛剛';
+        const isIn = tx.type === 'in';
+        
+        const div = document.createElement('div');
+        div.className = 'p-4 flex items-center justify-between hover:bg-gray-50 transition';
+        div.innerHTML = `
+            <div class="flex items-center gap-3">
+                <div class="w-8 h-8 rounded-full ${isIn ? 'bg-green-100 text-green-600' : 'bg-red-100 text-red-600'} flex items-center justify-center text-xs">
+                    <i class="fas ${isIn ? 'fa-arrow-down' : 'fa-arrow-up'}"></i>
+                </div>
+                <div>
+                    <div class="font-bold text-gray-800 text-sm">${tx.itemName}</div>
+                    <div class="text-xs text-gray-500">${date} · ${tx.note || (isIn ? '進貨' : '出貨')}</div>
+                </div>
+            </div>
+            <div class="font-mono font-bold ${isIn ? 'text-green-600' : 'text-red-600'}">
+                ${isIn ? '+' : '-'}${Math.abs(tx.amount)}
+            </div>
+        `;
+        container.appendChild(div);
+    });
+}
+
+function updateDashboard() {
+    const totalItems = items.length;
+    const totalStock = items.reduce((sum, item) => sum + parseInt(item.stock || 0), 0);
+    const lowStock = items.filter(item => item.stock <= (item.minStock || 5)).length;
+
+    document.getElementById('stat-total-items').textContent = totalItems;
+    document.getElementById('stat-total-stock').textContent = totalStock;
+    document.getElementById('stat-low-stock').textContent = lowStock;
+}
+
+function updateDashboardStats() {
+    // 計算今日異動
+    const today = new Date();
+    today.setHours(0,0,0,0);
+    
+    const todayTx = transactions.filter(tx => {
+        if (!tx.timestamp) return false;
+        const txDate = new Date(tx.timestamp.seconds * 1000);
+        return txDate >= today;
+    });
+    
+    document.getElementById('stat-today-tx').textContent = todayTx.length;
+}
+
+function updateFilterCategories() {
+    const select = document.getElementById('filter-category');
+    const currentVal = select.value;
+    const categories = [...new Set(items.map(i => i.category).filter(Boolean))];
+    
+    select.innerHTML = '<option value="all">所有類別</option>';
+    categories.forEach(c => {
+        const opt = document.createElement('option');
+        opt.value = c;
+        opt.textContent = c;
+        select.appendChild(opt);
+    });
+    select.value = currentVal;
+}
+
+// --- 互動與邏輯 ---
+
+function showPage(pageId) {
+    document.querySelectorAll('.page-content').forEach(el => el.classList.add('hidden'));
+    document.getElementById('page-' + pageId).classList.remove('hidden');
+    // Simple animation trigger if needed
+    if (pageId === 'inventory') {
+        renderInventory();
+    }
+}
+
+function filterInventory() {
+    renderInventory();
+}
+
+// Modal Control
+function openModal(id) {
+    document.getElementById(id).classList.remove('hidden');
+    document.getElementById(id).classList.add('fade-in');
+    
+    if (id === 'add-item-modal') {
+        // Reset form
+        document.getElementById('item-form').reset();
+        document.getElementById('item-id').value = '';
+        document.getElementById('modal-title').textContent = '新增商品';
+    }
+}
+
+function closeModal(id) {
+    document.getElementById(id).classList.add('hidden');
+}
+
+// Item CRUD
+function handleItemSubmit(e) {
+    e.preventDefault();
+    const id = document.getElementById('item-id').value;
+    const data = {
+        name: document.getElementById('item-name').value,
+        category: document.getElementById('item-category').value,
+        stock: parseInt(document.getElementById('item-stock').value),
+        minStock: parseInt(document.getElementById('item-min-stock').value),
+        unit: document.getElementById('item-unit').value,
+        updatedAt: firebase.firestore.FieldValue.serverTimestamp()
+    };
+
+    const promise = id ? db.collection('inventory').doc(id).update(data) 
+                       : db.collection('inventory').add(data);
+
+    promise.then(() => {
+        closeModal('add-item-modal');
+        showToast(id ? '更新成功' : '新增成功');
+    }).catch(err => {
+        alert(err.message);
+    });
+}
+
+function editItem(id) {
+    const item = items.find(i => i.id === id);
+    if (!item) return;
+
+    document.getElementById('item-id').value = item.id;
+    document.getElementById('item-name').value = item.name;
+    document.getElementById('item-category').value = item.category;
+    document.getElementById('item-stock').value = item.stock;
+    document.getElementById('item-min-stock').value = item.minStock;
+    document.getElementById('item-unit').value = item.unit;
+    
+    document.getElementById('modal-title').textContent = '編輯商品';
+    openModal('add-item-modal');
+}
+
+// Stock Operations
+function openStockModal(id) {
+    const item = items.find(i => i.id === id);
+    if (!item) return;
+    
+    currentEditId = id;
+    document.getElementById('stock-item-name').textContent = item.name;
+    document.getElementById('current-stock-display').textContent = item.stock;
+    document.getElementById('stock-change-amount').value = 1;
+    document.getElementById('stock-note').value = '';
+    
+    setStockAction('in'); // Default
+    openModal('stock-modal');
+}
+
+function setStockAction(type) {
+    currentStockAction = type;
+    const btnIn = document.getElementById('btn-in');
+    const btnOut = document.getElementById('btn-out');
+    
+    if (type === 'in') {
+        btnIn.classList.add('bg-green-500', 'text-white');
+        btnIn.classList.remove('text-green-600');
+        btnOut.classList.remove('bg-red-500', 'text-white');
+        btnOut.classList.add('text-red-600');
+    } else {
+        btnOut.classList.add('bg-red-500', 'text-white');
+        btnOut.classList.remove('text-red-600');
+        btnIn.classList.remove('bg-green-500', 'text-white');
+        btnIn.classList.add('text-green-600');
+    }
+}
+
+function submitStockChange() {
+    if (!currentEditId) return;
+    const amount = parseInt(document.getElementById('stock-change-amount').value);
+    const note = document.getElementById('stock-note').value;
+    const item = items.find(i => i.id === currentEditId);
+    
+    if (!amount || amount <= 0) return alert('請輸入有效數量');
+    
+    const finalAmount = currentStockAction === 'in' ? amount : -amount;
+    const newStock = item.stock + finalAmount;
+    
+    if (newStock < 0) return alert('庫存不足，無法出貨！');
+
+    const batch = db.batch();
+    const itemRef = db.collection('inventory').doc(currentEditId);
+    const txRef = db.collection('transactions').doc();
+
+    batch.update(itemRef, { stock: newStock });
+    batch.set(txRef, {
+        itemId: currentEditId,
+        itemName: item.name,
+        type: currentStockAction,
+        amount: finalAmount,
+        note: note,
+        timestamp: firebase.firestore.FieldValue.serverTimestamp()
+    });
+
+    batch.commit().then(() => {
+        closeModal('stock-modal');
+        showToast('庫存調整成功');
+    }).catch(err => alert(err.message));
+}
+
+function showToast(msg, isError = false) {
+    const t = document.getElementById('toast');
+    const m = document.getElementById('toast-msg');
+    m.textContent = msg;
+    t.className = `fixed bottom-4 left-1/2 transform -translate-x-1/2 px-6 py-3 rounded-full shadow-lg transition-opacity z-50 text-sm flex items-center gap-2 ${isError ? 'bg-red-600 text-white' : 'bg-gray-800 text-white'}`;
+    
+    t.style.opacity = '1';
+    setTimeout(() => t.style.opacity = '0', 3000);
+}
+</script>
+</body>
+</html>
